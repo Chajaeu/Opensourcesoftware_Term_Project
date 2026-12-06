@@ -2,7 +2,9 @@ import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from engine import analyze_pdf, estimate, schedule, build_tasks
-from app import empty
+from app import empty as new_empty
+def empty():
+    s=new_empty();s["adaptive"]=False;return s
 from io import BytesIO
 from pypdf import PdfWriter
 
