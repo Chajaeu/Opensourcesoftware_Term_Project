@@ -3,9 +3,21 @@ import csv, io, math
 PROFILES={'general':('미분류 / 기타',1.0),'engineering':('공학',1.10),'computing':('컴퓨터·정보',1.10),'math':('수학·통계',1.20),'science':('자연과학',1.15),'medicine':('의약·보건',1.15),'humanities':('인문·어문',1.0),'social':('사회·법',1.05),'business':('경영·경제',1.0),'arts':('예술·체육',1.0),'education':('교육',1.0)}
 FIELDS=['profile','baseline_minutes','actual_minutes','understanding_before','understanding_after']
 def infer_profile(name):
-    name=name.casefold().replace(' ','')
-    for key, words in [('math',('선형대수','미적분','확률','통계','수학','linearalgebra')),('computing',('소프트웨어','프로그래밍','컴퓨터','알고리즘','블록체인','데이터베이스')),('science',('물리','화학','생물','천문')),('engineering',('반도체','전자공학','기계공학')),('business',('경영','경제','회계'))]:
-        if any(w in name for w in words): return key
+    name=''.join(name.casefold().split())
+    groups=[
+        ('computing',('소프트웨어','프로그래밍','컴퓨터','알고리즘','블록체인','데이터베이스','인공지능','운영체제','정보보안','자료구조','computer','software','programming','algorithm','database','cybersecurity')),
+        ('education',('교육학','교육과정','교육심리','교수법','pedagogy','education')),
+        ('medicine',('의학','간호','약학','해부','생리학','보건','병리','medicine','nursing','anatomy','pharmacy')),
+        ('engineering',('반도체','전자','전기공학','기계','건축','토목','재료공학','열역학','회로','engineering','semiconductor','circuit')),
+        ('math',('선형대수','미적분','확률','통계','수학','linearalgebra','calculus','statistics','mathematics')),
+        ('science',('물리','화학','생물','천문','지구과학','physics','chemistry','biology','astronomy')),
+        ('business',('경영','경제','회계','재무','마케팅','business','economics','accounting','marketing')),
+        ('social',('사회학','정치','법학','민법','형법','행정','심리학','sociology','politics','psychology','law')),
+        ('humanities',('철학','문학','역사','언어','영어','국어','인문','philosophy','literature','history','linguistics','english')),
+        ('arts',('미술','음악','체육','디자인','볼링','예술','music','design','sport','fineart')),
+    ]
+    for key,words in groups:
+        if any(w in name for w in words):return key
     return 'general'
 
 def parse_records(text):

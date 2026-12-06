@@ -43,15 +43,19 @@ def demo():
     s['assignments']=[{'id':uid(),'name':'텀프로젝트','deadline':(date.today()+timedelta(days=6)).isoformat(),'importance':5,'minutes':180}];return s
 class Handler(BaseHTTPRequestHandler):
     def reply(self,obj,status=200):
-        b=json.dumps(obj,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
+        b=json.dumps(obj,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b)
     def do_GET(self):
+        if self.path=='/api/health':
+            self.reply({'app':'StudyOptimizer','version':'3.3.0','root':str(ROOT)});return
         if self.path=='/api/state':
-            with LOCK:s=load();self.reply(payload(s))
+            try:
+                with LOCK:s=load();self.reply(payload(s))
+            except Exception as e:self.reply({'error':str(e) or '데이터를 읽을 수 없습니다.'},500)
             return
         files={'/':('index.html','text/html'),'/style.css':('style.css','text/css'),'/app.js':('app.js','application/javascript')}
         path=self.path.split('?',1)[0]
         if path not in files:self.send_error(404);return
-        name,mime=files[path];b=(ROOT/'static'/name).read_bytes();self.send_response(200);self.send_header('Content-Type',mime+'; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
+        name,mime=files[path];b=(ROOT/'static'/name).read_bytes();self.send_response(200);self.send_header('Content-Type',mime+'; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b)
     def do_POST(self):
         if self.path!='/api/action':self.send_error(404);return
         try:
@@ -63,7 +67,8 @@ class Handler(BaseHTTPRequestHandler):
                 s=load()
                 if a=='subject':
                     obj={'name':str(x['name']).strip()[:100],'deadline':deadline(x['deadline']),'importance':integer(x['importance'],1,5),'understanding':integer(x['understanding'],1,5),'manual_minutes':integer(x.get('manual_minutes',60),15,600),'difficulty_override':None if x.get('difficulty_override') in (None,'') else integer(x['difficulty_override'],0,100)}
-                    obj['profile']=x.get('profile','general')
+                    obj['profile']=x.get('profile','auto')
+                    if obj['profile']=='auto':obj['profile']=infer_profile(obj['name'])
                     if obj['profile'] not in PROFILES:raise ValueError('학문 분야를 선택하세요.')
                     if not obj['name']:raise ValueError('과목명을 입력하세요.')
                     old=next((v for v in s['subjects'] if v['id']==x.get('id')),None)

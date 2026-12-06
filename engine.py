@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from collections import defaultdict
 from io import BytesIO
 import networkx as nx
+from adaptive import calibration, marginal_segments
 
 
 def analyze_pdf(data, filename):
@@ -48,17 +49,18 @@ def review_rate(importance, understanding, difficulty):
 def build_tasks(state):
     tasks=[]
     for s in state.get('subjects',[]):
-        pace=1
-        history=[x for x in state.get('logs',[]) if x.get('subject_id')==s['id'] and x.get('actual',0)>0 and x.get('planned',0)>0]
-        if history:
-            ratio=sum(x['actual'] for x in history)/sum(x['planned'] for x in history)
-            pace=max(.6,min(2.5,.5+.5*ratio))
+        pace=calibration(state,s)['factor'] if state.get('adaptive',False) else 1
+        if not state.get('adaptive',False):
+            history=[x for x in state.get('logs',[]) if x.get('subject_id')==s['id'] and x.get('actual',0)>0 and x.get('planned',0)>0]
+            if history:
+                ratio=sum(x['actual'] for x in history)/sum(x['planned'] for x in history)
+                pace=max(.6,min(2.5,.5+.5*ratio))
         for doc in s.get('documents',[]):
             pages=doc['pages']; batch=[]; total=0; raw_total=0
             def flush():
                 if not batch:return
                 first,last=batch[0]['page'],batch[-1]['page']
-                tasks.append({'id':f"{s['id']}:{doc['id']}:{first}-{last}",'subject_id':s['id'],'name':s['name'],'label':f"{doc['name']} · p.{first}–{last}",'minutes':total,'deadline':s['deadline'],'importance':s['importance'],'kind':'study','pages':len(batch)})
+                tasks.append({'id':f"{s['id']}:{doc['id']}:{first}-{last}",'subject_id':s['id'],'name':s['name'],'label':f"{doc['name']} · p.{first}–{last}",'minutes':total,'deadline':s['deadline'],'importance':s['importance'],'kind':'study','pages':len(batch),'baseline_minutes':sum(estimate(p,s['understanding'],1,s.get('difficulty_override')) for p in batch)})
             for p in pages:
                 m=estimate(p,s['understanding'],pace,s.get('difficulty_override'))
                 if batch and raw_total+p['minutes']>35:flush();batch=[];total=0;raw_total=0
@@ -113,8 +115,9 @@ def schedule(state, today=None):
     # Lexicographic objective: maximize assigned minutes, then importance-weighted
     # coverage, then minimize lateness and use of the preferred 10% reserve.
     max_day_cost= len(days)*50+30
+    adaptive=state.get('adaptive',False)
     priority_unit=required*max_day_cost+1
-    coverage_unit=required*5*priority_unit+required*max_day_cost+1
+    coverage_unit=required*700*priority_unit+required*max_day_cost+1
     for i,day in enumerate(days):
         node=('day',i); reserve=('reserve',i)
         preferred=min(day['remaining'],max(0,day['capacity']-day['capacity']//10-day['used']))
@@ -123,8 +126,16 @@ def schedule(state, today=None):
         graph.add_edge(reserve,'sink',capacity=day['remaining']-preferred,weight=0)
     for sid,ts in groups.items():
         node=('task',sid); amount=sum(t['minutes'] for t in ts); importance=ts[0]['importance']
-        graph.add_edge('source',node,capacity=amount,weight=0)
-        graph.add_edge(node,'sink',capacity=amount,weight=coverage_unit+importance*priority_unit)
+        subject=next((s for s in state.get('subjects',[]) if s['id']==sid),None)
+        if adaptive and subject:
+            for j,(capacity,utility) in enumerate(marginal_segments(amount,importance,subject['understanding'])):
+                segment=('utility',sid,j)
+                graph.add_edge('source',segment,capacity=capacity,weight=0)
+                graph.add_edge(segment,node,capacity=capacity,weight=0)
+                graph.add_edge(segment,'sink',capacity=capacity,weight=coverage_unit+utility*priority_unit)
+        else:
+            graph.add_edge('source',node,capacity=amount,weight=0)
+            graph.add_edge(node,'sink',capacity=amount,weight=coverage_unit+importance*(100 if adaptive else 1)*priority_unit)
         for i,day in enumerate(days):
             if day['date']<=ts[0]['deadline'] and day['remaining']>0:
                 graph.add_edge(node,('day',i),capacity=min(amount,day['remaining']),weight=i*(10*importance))
@@ -141,4 +152,27 @@ def schedule(state, today=None):
                 day['remaining']-=m; day['blocks'].append(dict(t,minutes=m,part=t['remaining']>0))
                 if not t['remaining']: pos+=1
         unplanned.extend(dict(t,minutes=t['remaining']) for t in pending if t['remaining'])
+    if adaptive:
+        space_reviews(days,state)
     return {'days':days,'unplanned':unplanned,'required':required,'scheduled':sum(b['minutes'] for d in days for b in d['blocks']),'completed':len(completed),'tasks':tasks,'optimization':'optimal','buffer_percent':10}
+
+
+def space_reviews(days,state):
+    """Move allocated review blocks to later free capacity, never sacrifice coverage.
+    This is a feasible post-processing heuristic, not part of the flow optimum.
+    """
+    for subject in state.get('subjects',[]):
+        sid=subject['id']; last=-1; review_index=0
+        study_days=[i for i,d in enumerate(days) if any(b['subject_id']==sid and b['kind']=='study' for b in d['blocks'])]
+        if study_days: last=max(study_days)
+        for i,d in enumerate(days):
+            for b in list(d['blocks']):
+                if b['subject_id']!=sid or b['kind']!='review' or b.get('_spaced'): continue
+                target=max(i,last+(1 if review_index==0 else 3))
+                candidates=[j for j in range(max(i+1,target),len(days)) if days[j]['date']<=b['deadline'] and days[j]['remaining']>=b['minutes']]
+                if candidates:
+                    j=candidates[0];d['blocks'].remove(b);d['remaining']+=b['minutes'];days[j]['blocks'].append(b);days[j]['remaining']-=b['minutes'];last=j
+                else: last=max(last,i)
+                b['_spaced']=True;review_index+=1
+    for d in days:
+        for b in d['blocks']: b.pop('_spaced',None)
