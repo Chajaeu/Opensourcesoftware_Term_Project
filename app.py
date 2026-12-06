@@ -18,7 +18,7 @@ def ensure_colors(s):
             used.add(x['color'])
     return s
 def load():
-    s=ensure_colors(json.loads(DATA.read_text(encoding='utf-8')) if DATA.exists() else empty());s.setdefault('adaptive',True);s.setdefault('population',[]);
+    s=ensure_colors(json.loads(DATA.read_text(encoding='utf-8')) if DATA.exists() else empty());s['adaptive']=True;s.setdefault('population',[]);
     for sub in s['subjects']:
         if sub.get('profile') not in PROFILES: sub['profile']=infer_profile(sub['name'])
     return s
@@ -98,7 +98,6 @@ class Handler(BaseHTTPRequestHandler):
                     for sub in s['subjects']:
                         if sub.get('profile','general')=='general': sub['profile']=infer_profile(sub['name'])
                 elif a=='clear_population':s['population']=[];s.pop('population_source',None)
-                elif a=='mode':s['adaptive']=x.get('adaptive') is True
                 elif a=='undo':s['logs']=[v for v in s['logs'] if v['id']!=x['id']]
                 elif a=='demo':s=demo()
                 elif a=='reset':s=empty()

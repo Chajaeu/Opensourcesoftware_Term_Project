@@ -60,3 +60,14 @@ def test_empty_template_rejected():
     import pytest
     from adaptive import FIELDS
     with pytest.raises(ValueError,match='학습 기록이 없습니다'):parse_records(','.join(FIELDS)+'\n')
+
+
+def test_legacy_saved_mode_migrates(monkeypatch, tmp_path):
+    import app, json
+    s=demo(); s['adaptive']=False
+    f=tmp_path/'state.json'; f.write_text(json.dumps(s), encoding='utf-8')
+    monkeypatch.setattr(app, 'DATA', f)
+    loaded=app.load()
+    assert loaded['adaptive'] is True
+    assert loaded['subjects']==s['subjects'] or len(loaded['subjects'])==len(s['subjects'])
+    assert schedule(loaded)['required']==schedule(dict(s,adaptive=True))['required']
