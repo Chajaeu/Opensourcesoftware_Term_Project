@@ -3,6 +3,7 @@ import re, math
 from datetime import date, timedelta
 from collections import defaultdict
 from io import BytesIO
+import networkx as nx
 
 
 def analyze_pdf(data, filename):
@@ -37,6 +38,13 @@ def estimate(page, understanding, pace=1, difficulty_override=None):
     return max(1,round(base*(1.45-.15*understanding)*pace))
 
 
+def review_rate(importance, understanding, difficulty):
+    """Explainable heuristic: 15–35%, high priority + weak understanding >=30%."""
+    rate=.15 + .025*(importance-1) + (.05 if understanding<=2 else 0) + (.05 if difficulty>=70 else 0)
+    if importance>=4 and understanding<=2: rate=max(rate,.30)
+    return min(.35,rate)
+
+
 def build_tasks(state):
     tasks=[]
     for s in state.get('subjects',[]):
@@ -57,9 +65,20 @@ def build_tasks(state):
                 batch.append(p);total+=m;raw_total+=p['minutes']
             flush()
         study=sum(t['minutes'] for t in tasks if t['subject_id']==s['id'])
-        review=max(15,round(sum(p['minutes'] for doc in s.get('documents',[]) for p in doc['pages'])*.2)) if study else int(s.get('manual_minutes',60))
-        for j in range(math.ceil(review/30)):
-            tasks.append({'id':f"{s['id']}:review:{j}",'subject_id':s['id'],'name':s['name'],'label':'복습 / 문제 풀이','minutes':min(30,review-j*30),'deadline':s['deadline'],'importance':s['importance'],'kind':'review','pages':0})
+        raw=sum(p['minutes'] for doc in s.get('documents',[]) for p in doc['pages'])
+        if study:
+            scores=[p['difficulty'] for doc in s.get('documents',[]) for p in doc['pages']]
+            difficulty=s.get('difficulty_override')
+            if difficulty is None: difficulty=sum(scores)/max(1,len(scores))
+            rate=review_rate(s['importance'],s['understanding'],difficulty)
+            review=max(15,round(study*rate))
+            # Stable IDs: slot count is independent of personalisation and pace.
+            slots=max(1,math.ceil(raw*.2/30))
+        else:
+            review=int(s.get('manual_minutes',60)); slots=max(1,math.ceil(review/30))
+        for j in range(slots):
+            minutes=review//slots+(j<review%slots)
+            tasks.append({'id':f"{s['id']}:review:{j}",'subject_id':s['id'],'name':s['name'],'label':'복습 / 문제 풀이','minutes':minutes,'deadline':s['deadline'],'importance':s['importance'],'kind':'review','pages':0})
     for a in state.get('assignments',[]):
         for j in range(math.ceil(a['minutes']/30)):
             tasks.append({'id':f"{a['id']}:assignment:{j}",'subject_id':a['id'],'name':a['name'],'label':f'과제 수행 · {j+1}단계','minutes':min(30,a['minutes']-j*30),'deadline':a['deadline'],'importance':a['importance'],'kind':'assignment','pages':0})
@@ -82,14 +101,44 @@ def schedule(state, today=None):
         ds=d.isoformat(); cap=int(state.get('overrides',{}).get(ds,state.get('daily_minutes',180)))
         used=sum(x.get('actual',0) for x in state.get('logs',[]) if x.get('date')==ds)
         days.append({'date':ds,'capacity':cap,'used':used,'remaining':max(0,cap-used),'blocks':[]});d+=timedelta(days=1)
-    pending=[dict(t,remaining=t['minutes']) for t in tasks]
-    # Earliest deadline first, then importance; within a subject preserve source order.
-    pending.sort(key=lambda t:(t['deadline'],-t['importance'],t['kind']=='review'))
-    for day in days:
-        for t in pending:
-            if day['remaining']<=0:break
-            if t['remaining']<=0 or day['date']>t['deadline']:continue
-            m=min(day['remaining'],t['remaining']); t['remaining']-=m;day['remaining']-=m
-            day['blocks'].append(dict(t,minutes=m,part=t['remaining']>0))
-    unplanned=[dict(t,minutes=t['remaining']) for t in pending if t['remaining']]
-    return {'days':days,'unplanned':unplanned,'required':sum(t['minutes'] for t in tasks),'scheduled':sum(b['minutes'] for d in days for b in d['blocks']),'completed':len(completed),'tasks':tasks}
+    # Aggregate interchangeable minutes per subject/assignment. The transportation
+    # network is integral; network simplex returns a global minimum-cost flow.
+    groups=defaultdict(list)
+    for t in tasks: groups[t['subject_id']].append(t)
+    required=sum(t['minutes'] for t in tasks)
+    if not required:
+        return {'days':days,'unplanned':[],'required':0,'scheduled':0,'completed':len(completed),'tasks':tasks,'optimization':'optimal','buffer_percent':10}
+    graph=nx.DiGraph()
+    graph.add_node('source',demand=-required); graph.add_node('sink',demand=required)
+    # Lexicographic objective: maximize assigned minutes, then importance-weighted
+    # coverage, then minimize lateness and use of the preferred 10% reserve.
+    max_day_cost= len(days)*50+30
+    priority_unit=required*max_day_cost+1
+    coverage_unit=required*5*priority_unit+required*max_day_cost+1
+    for i,day in enumerate(days):
+        node=('day',i); reserve=('reserve',i)
+        preferred=min(day['remaining'],max(0,day['capacity']-day['capacity']//10-day['used']))
+        graph.add_edge(node,'sink',capacity=preferred,weight=0)
+        graph.add_edge(node,reserve,capacity=day['remaining']-preferred,weight=30)
+        graph.add_edge(reserve,'sink',capacity=day['remaining']-preferred,weight=0)
+    for sid,ts in groups.items():
+        node=('task',sid); amount=sum(t['minutes'] for t in ts); importance=ts[0]['importance']
+        graph.add_edge('source',node,capacity=amount,weight=0)
+        graph.add_edge(node,'sink',capacity=amount,weight=coverage_unit+importance*priority_unit)
+        for i,day in enumerate(days):
+            if day['date']<=ts[0]['deadline'] and day['remaining']>0:
+                graph.add_edge(node,('day',i),capacity=min(amount,day['remaining']),weight=i*(10*importance))
+    _,flow=nx.network_simplex(graph)
+    # Convert subject-level minutes to ordered page blocks, then review. No page
+    # group is reordered; an unfinished block can continue on the next date.
+    unplanned=[]
+    for sid,ts in sorted(groups.items(),key=lambda item:(item[1][0]['deadline'],-item[1][0]['importance'],item[0])):
+        pending=[dict(t,remaining=t['minutes']) for t in ts]; pos=0
+        for i,day in enumerate(days):
+            amount=flow[('task',sid)].get(('day',i),0)
+            while amount and pos<len(pending):
+                t=pending[pos]; m=min(amount,t['remaining']); t['remaining']-=m; amount-=m
+                day['remaining']-=m; day['blocks'].append(dict(t,minutes=m,part=t['remaining']>0))
+                if not t['remaining']: pos+=1
+        unplanned.extend(dict(t,minutes=t['remaining']) for t in pending if t['remaining'])
+    return {'days':days,'unplanned':unplanned,'required':required,'scheduled':sum(b['minutes'] for d in days for b in d['blocks']),'completed':len(completed),'tasks':tasks,'optimization':'optimal','buffer_percent':10}

@@ -8,8 +8,16 @@ ROOT=Path(__file__).resolve().parent
 DATA=Path(os.environ.get('STUDYOPT_DATA',str(ROOT/'data'/'state.json')))
 LOCK=threading.RLock()
 def empty():return {'subjects':[],'assignments':[],'logs':[],'daily_minutes':180,'overrides':{}}
+def ensure_colors(s):
+    items=s['subjects']+s['assignments']
+    used={x['color'] for x in items if isinstance(x.get('color'),int) and 0<=x['color']<12}
+    for x in items:
+        if not isinstance(x.get('color'),int) or not 0<=x['color']<12:
+            x['color']=next((i for i in range(12) if i not in used),len(used)%12)
+            used.add(x['color'])
+    return s
 def load():
-    return json.loads(DATA.read_text(encoding='utf-8')) if DATA.exists() else empty()
+    return ensure_colors(json.loads(DATA.read_text(encoding='utf-8')) if DATA.exists() else empty())
 def save(s):
     DATA.parent.mkdir(parents=True,exist_ok=True); tmp=DATA.with_suffix('.tmp');tmp.write_text(json.dumps(s,ensure_ascii=False),encoding='utf-8');tmp.replace(DATA)
 def uid():return uuid.uuid4().hex[:12]
@@ -77,7 +85,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif a=='demo':s=demo()
                 elif a=='reset':s=empty()
                 else:raise ValueError('지원하지 않는 작업입니다.')
-                save(s);self.reply({'state':s,'plan':schedule(s)})
+                ensure_colors(s);save(s);self.reply({'state':s,'plan':schedule(s)})
         except Exception as e:self.reply({'error':str(e) or '요청을 처리할 수 없습니다.'},400)
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--port',type=int,default=8765);parser.add_argument('--no-browser',action='store_true');args=parser.parse_args()
